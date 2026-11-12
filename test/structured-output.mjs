@@ -39,6 +39,11 @@ for (const model of ['anthropic/claude-sonnet-5.5', 'claude-opus-5-5', 'anthropi
     assert.equal(await optionRequestSchema({ model }), null, model);
 }
 
+// Gemini keeps schema-constrained requests in a cache of their own, apart from the chat's.
+for (const model of ['google/gemini-4-carbon', 'google/gemini-4-argon', 'gemini-3.8-flash']) {
+    assert.equal(await optionRequestSchema({ model }), null, model);
+}
+
 assert.equal(await optionRequestSchema({ model: 'z-ai/glm-5.3', useStructuredOutput: false }), null);
 assert.equal((await optionRequestSchema({ api: 'textgenerationwebui', model: 'claude-like-local-model' }))?.name, 'diceroll_options');
 

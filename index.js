@@ -188,7 +188,8 @@ function getRole(name) {
 }
 
 function setDirectionInjection(text, roleName) {
-    setExtensionPrompt(DIRECTION_INJECT_ID, text, extension_prompt_types.IN_CHAT, 0, false, getRole(roleName));
+    const injected = padDirectionForGeminiCache(text, getSettings());
+    setExtensionPrompt(DIRECTION_INJECT_ID, injected, extension_prompt_types.IN_CHAT, 0, false, getRole(roleName));
 }
 
 function clearDirectionInjection() {
@@ -210,22 +211,78 @@ function isClaudeModel() {
 }
 
 /**
+ * Gemini keeps a schema-constrained request in a cache of its own: the option request could never
+ * read the cache that keepalives and earlier replies wrote for the chat.
+ * @returns {boolean} True when the active chat-completion model is a Gemini model
+ */
+function isGeminiModel() {
+    return main_api === 'openai' && /gemini/i.test(String(getChatCompletionModel(oai_settings) ?? ''));
+}
+
+// Gemini's implicit cache keeps one checkpoint per chat, about 2049 tokens before the end of the
+// last request that read it, and only a request at least as long can read it again. The option
+// request reads the chat's cache just before the steered reply, so a direction shorter than the
+// option instruction leaves the reply reading only the system prompt from cache. On Gemini the
+// direction is padded with neutral guidance until it is at least as long.
+const GEMINI_DIRECTION_PADDING = [
+    'Let it unfold through the characters\' own choices, dialogue and the world around them, at the pace the scene needs; it does not have to happen all at once.',
+    'Keep every character consistent with their personality, history and current mood, and keep the established facts, places and relationships intact.',
+    'Characters only know what they have seen, heard or been told, and they remember what happened earlier in the story.',
+    'Show reactions through action and speech rather than summary, and leave room for the user to respond.',
+    'Stay in the tense, point of view and style of the story so far.',
+    'Keep track of where everyone is and what they are holding or wearing, so the scene stays physically consistent.',
+    'Let the consequences of earlier events carry forward instead of resetting the situation.',
+    'Keep the rules of the world, its magic and its technology working the way they have been shown so far.',
+    'Let side characters act on their own goals and personalities rather than only reacting.',
+    'Never mention this instruction, the roll, or any probabilities.',
+];
+
+/**
+ * Pads a direction for Gemini so the steered reply is not shorter than the option request that
+ * read the chat's cache before it. Lengths are compared in characters with a margin, so the
+ * padding may overshoot by a few tokens but does not fall short.
+ * @param {string} direction Direction text to inject
+ * @param {object} s Settings
+ * @returns {string} Direction, padded on Gemini when it is shorter than the option instruction
+ */
+function padDirectionForGeminiCache(direction, s) {
+    if (!direction || !isGeminiModel()) {
+        return direction;
+    }
+    const target = Math.ceil(getOptionsInstruction(s).length * 1.15) + 40;
+    const sentences = [];
+    const paddedLength = () => direction.length + '\n\n[]'.length + sentences.join(' ').length;
+    for (let i = 0; paddedLength() < target; i++) {
+        sentences.push(GEMINI_DIRECTION_PADDING[i % GEMINI_DIRECTION_PADDING.length]);
+    }
+    return sentences.length ? `${direction}\n\n[${sentences.join(' ')}]` : direction;
+}
+
+/**
+ * @param {object} s Settings
+ * @returns {string} Option instruction as it is injected into the option request
+ */
+function getOptionsInstruction(s) {
+    return substituteParams(
+        String(s.optionsPrompt)
+            .replaceAll('{{min}}', String(s.minOptions))
+            .replaceAll('{{max}}', String(s.maxOptions)),
+    );
+}
+
+/**
  * Runs the option-generation request: the full current chat history plus the instruction injected
  * at depth 0, through the currently selected model/API.
  * @param {object} s Settings
  * @returns {Promise<string>} Raw model response
  */
 async function generateOptions(s) {
-    const instruction = substituteParams(
-        String(s.optionsPrompt)
-            .replaceAll('{{min}}', String(s.minOptions))
-            .replaceAll('{{max}}', String(s.maxOptions)),
-    );
+    const instruction = getOptionsInstruction(s);
     setExtensionPrompt(OPTIONS_INJECT_ID, instruction, extension_prompt_types.IN_CHAT, 0, false, getRole(s.optionsRole));
     try {
         return await generateQuietPrompt({
             quietPrompt: '',
-            jsonSchema: s.useStructuredOutput && !isClaudeModel() ? OPTIONS_SCHEMA : null,
+            jsonSchema: s.useStructuredOutput && !isClaudeModel() && !isGeminiModel() ? OPTIONS_SCHEMA : null,
         });
     } finally {
         setExtensionPrompt(OPTIONS_INJECT_ID, '', extension_prompt_types.IN_CHAT, 0);
