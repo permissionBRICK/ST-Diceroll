@@ -25,10 +25,13 @@ function setup({ rollOnSwipe = true, busy = false, swipeId = 0, swipes = ['First
     }];
     function $(selector) {
         const element = {
+            selector: String(selector),
             length: String(selector).includes('edit_textarea') ? 0 : 1,
             find: () => element, first: () => element,
             remove: () => element, append: () => element, after: () => element,
-            toggleClass: () => element, text: () => element, attr: () => element,
+            toggleClass: () => element,
+            text: (value) => { if (value !== undefined) element.label = value; return element; },
+            attr: () => element,
             prop: () => element, val: () => element, each: () => element,
             on: (event, callback) => { element[event] = callback; return element; },
         };
@@ -93,7 +96,9 @@ for (const rollOnSwipe of [true, false]) {
     // A deliberate debug choice also works while a guided-generation inject exists.
     t.sandbox.chat_metadata.script_injects = { instruct: { value: 'manual direction' } };
     t.sandbox.api.renderDebugForMessage(1);
-    assert.equal(t.buttons.length, 2);
+    assert.equal(t.buttons.length, 3);
+    assert.match(t.buttons[2].selector, /diceroll_skip/);
+    assert.equal(t.buttons[2].label, 'No dice roll');
     await t.buttons[1].click();
     assert.equal(t.state.generations, 1);
     assert.equal(t.state.optionRequests, 0);
@@ -160,5 +165,40 @@ for (const swipeId of [0, 1, 2]) {
     assert.deepEqual(t.chat[1].swipes, ['Original reply', 'New reply']);
     assert.equal(t.chat[1].swipe_info[0].extra.diceroll.chosenIndex, 0);
     assert.equal(t.chat[1].swipe_info[1].extra.diceroll.chosenIndex, 1);
+}
+
+// Clicking "No dice roll" makes a new swipe with no option roll and no injected direction,
+// drops diceroll metadata from the new swipe, and keeps earlier swipes intact.
+for (const rollOnSwipe of [true, false]) {
+    const t = setup({ rollOnSwipe, swipeId: 0 });
+    await t.sandbox.api.init();
+    const original = t.chat[1];
+    const oldSwipes = [...original.swipes];
+    const oldInfo = structuredClone(original.swipe_info);
+    oldInfo[0] = { extra: structuredClone(original.extra) };
+    // Stored turn metadata must not be injected when skipping, even with rollOnSwipe=false.
+    t.sandbox.chat_metadata.diceroll = structuredClone(t.data);
+    t.sandbox.api.renderDebugForMessage(1);
+    const skipButton = t.buttons.find(b => b.selector.includes('diceroll_skip'));
+    assert.ok(skipButton);
+    await skipButton.click();
+    assert.equal(t.state.generations, 1);
+    assert.equal(t.state.optionRequests, 0);
+    assert.equal(t.state.direction, '');
+    assert.equal(original.swipe_id, 3);
+    assert.deepEqual(original.swipes, [...oldSwipes, 'New reply']);
+    assert.deepEqual(original.swipe_info.slice(0, 3), oldInfo);
+    assert.equal(original.extra.diceroll, undefined);
+    assert.equal(original.swipe_info[3].extra.diceroll, undefined);
+    assert.equal(t.injections.get('diceroll_direction'), '');
+    // Older messages do not render any buttons (including no skip button).
+    t.buttons.length = 0;
+    t.chat.push({ is_user: true });
+    t.chat[1].extra.diceroll = t.data;
+    t.sandbox.api.renderDebugForMessage(1);
+    assert.equal(t.buttons.length, 0);
+    // The next ordinary turn rolls again with no leaked skip state.
+    await t.sandbox.dicerollGenerateInterceptor(t.chat, 0, () => {}, 'normal');
+    assert.equal(t.state.optionRequests, 1);
 }
 console.log('Debug choice regression checks passed.');

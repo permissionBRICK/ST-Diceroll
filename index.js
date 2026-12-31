@@ -108,9 +108,11 @@ let debugSelection = null;
 async function regenerateWithChoice(chatId, sourceData, chosenIndex) {
     const s = getSettings();
     const message = chat[chatId];
+    const skip = chosenIndex === null;
     if (!s.enabled || !s.debugDisplay || debugSelection || isGenerating()
         || chatId !== chat.length - 1 || !message || message.is_user || message.is_system
-        || message.extra?.diceroll !== sourceData || !sourceData.options[chosenIndex]) {
+        || message.extra?.diceroll !== sourceData
+        || (!skip && !sourceData.options[chosenIndex])) {
         return;
     }
     if ($('#chat .mes .edit_textarea').length) {
@@ -118,12 +120,17 @@ async function regenerateWithChoice(chatId, sourceData, chosenIndex) {
         return;
     }
 
-    const data = structuredClone(sourceData);
-    data.anchor = chat.findLastIndex(x => x.is_user);
-    data.chosenIndex = chosenIndex;
-    data.roll = null;
-    data.direction = buildDirectionText(data, s);
-    const selection = { data, metadata: chat_metadata, consumed: false };
+    let selection;
+    if (skip) {
+        selection = { data: null, skip: true, metadata: chat_metadata, consumed: false };
+    } else {
+        const data = structuredClone(sourceData);
+        data.anchor = chat.findLastIndex(x => x.is_user);
+        data.chosenIndex = chosenIndex;
+        data.roll = null;
+        data.direction = buildDirectionText(data, s);
+        selection = { data, skip: false, metadata: chat_metadata, consumed: false };
+    }
     debugSelection = selection;
     try {
         // Core swipe saves the current reply and its metadata, appends a new slot, and
@@ -135,7 +142,12 @@ async function regenerateWithChoice(chatId, sourceData, chosenIndex) {
         });
     } catch (error) {
         console.error('[Diceroll] Choice regeneration failed:', error);
-        toastr.error('Could not regenerate the reply with this direction.', 'Diceroll');
+        toastr.error(
+            skip
+                ? 'Could not regenerate the reply without a dice roll.'
+                : 'Could not regenerate the reply with this direction.',
+            'Diceroll',
+        );
     } finally {
         if (debugSelection === selection) {
             debugSelection = null;
@@ -453,6 +465,9 @@ async function onGenerationIntercept(coreChat, _contextSize, _abort, type) {
     if (debugSelection && !debugSelection.consumed && type === 'swipe'
         && debugSelection.metadata === chat_metadata) {
         debugSelection.consumed = true;
+        if (debugSelection.skip) {
+            return;
+        }
         const data = debugSelection.data;
         chat_metadata[METADATA_KEY] = data;
         saveMetadataDebounced();
@@ -571,12 +586,13 @@ function renderDebugForMessage(chatId) {
     const rollInfo = Number.isFinite(data.roll) ? `, roll ${data.roll.toFixed(1)}/${formatProbability(data.total)}` : '';
     details.append($('<summary></summary>').text(`🎲 ${chosen?.text ?? '?'} (${formatProbability(chosen?.probability ?? 0)}%${rollInfo})`));
 
+    const canPick = getSettings().enabled && chatId === chat.length - 1 && !message.is_user && !message.is_system;
     const table = $('<table class="diceroll_debug_table"></table>');
     data.options.forEach((option, index) => {
         const row = $('<tr></tr>').toggleClass('diceroll_chosen', index === data.chosenIndex);
         row.append($('<td></td>').text(`${formatProbability(option.probability)}%`));
         const cell = $('<td></td>');
-        if (getSettings().enabled && chatId === chat.length - 1 && !message.is_user && !message.is_system) {
+        if (canPick) {
             cell.append($('<button type="button" class="diceroll_choice"></button>')
                 .text(option.text)
                 .attr('title', 'Generate a new swipe with this direction, keeping all previous swipes')
@@ -587,6 +603,17 @@ function renderDebugForMessage(chatId) {
         row.append(cell);
         table.append(row);
     });
+    if (canPick) {
+        const skipRow = $('<tr class="diceroll_skip_row"></tr>');
+        skipRow.append($('<td></td>'));
+        skipRow.append($('<td></td>').append(
+            $('<button type="button" class="diceroll_choice diceroll_skip"></button>')
+                .text('No dice roll')
+                .attr('title', 'Generate a new swipe without dice roll steering, keeping all previous swipes')
+                .on('click', () => regenerateWithChoice(chatId, data, null)),
+        ));
+        table.append(skipRow);
+    }
     details.append(table);
     details.append($('<div class="diceroll_debug_direction"></div>').text(data.direction ?? ''));
 

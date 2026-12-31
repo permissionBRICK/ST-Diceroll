@@ -55,3 +55,12 @@
 .diceroll_choice:focus-visible {
     text-decoration: underline;
 }
+
+.diceroll_skip_row td {
+    padding-top: 4px;
+}
+
+.diceroll_skip {
+    font-style: italic;
+    opacity: 0.85;
+}
